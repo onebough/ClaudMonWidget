@@ -126,6 +126,18 @@ Check 'live wins Source'      $lu.Source      'live'
 Check 'live wins FiveHourPct' $lu.FiveHourPct 8
 Check 'live wins SevenDayPct' $lu.SevenDayPct 9
 
+# A live cache left behind when syncing stopped (expired token) must lose to
+# Claude Code's fresher copy, not mask it for months.
+(Get-Item -LiteralPath $livePath).LastWriteTime = $now.AddDays(-60)
+$old = Get-ClaudeUsage -ClaudeDir (Join-Path $root '.claude') -ConfigPath $cfgPath -CachePath $livePath -Now $now
+Check 'stale live loses Source' $old.Source      'claude-code'
+Check 'stale live loses pct'    $old.FiveHourPct 42
+
+# A 7-day figure past its reset belongs to an old week.
+$wk = Get-ClaudeUsage -ClaudeDir (Join-Path $root '.claude') -ConfigPath $cfgPath -CachePath $noCache -Now $now.AddDays(3)
+Check '7d past reset withheld' $wk.SevenDayPct $null
+Check 'claude labels'          ('{0}/{1}' -f $lu.MainLabel, $lu.LongLabel) '5h/7d'
+
 # An unreadable cache must fall back rather than blank the widget.
 Set-Content -LiteralPath $livePath -Value 'garbage, not json' -Encoding UTF8
 $fb = Get-ClaudeUsage -ClaudeDir (Join-Path $root '.claude') -ConfigPath $cfgPath -CachePath $livePath -Now $now
@@ -200,6 +212,28 @@ Check 'codex account plan' $cxa.Plan 'Plus'
 $cxNone = Get-CodexUsage -CodexDir (Join-Path $root 'no-codex-here') -Now $now
 Check 'codex missing dir Source' $cxNone.Source 'none'
 Check 'codex missing dir Error'  $cxNone.Error  'no codex sessions'
+
+# Codex Free: a single 30-day primary, no secondary. It must be labelled 30d
+# and its window must start 30 days before the reset, not 5 hours.
+$freeDay = Join-Path $root '.codex-free\sessions\2026\09\09'
+New-Item -ItemType Directory -Path $freeDay -Force | Out-Null
+$freeReset = [int64]($now.AddDays(20).ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds
+$freeLine = '{"timestamp":"' + $now.AddMinutes(-5).ToUniversalTime().ToString('o') + '","type":"event_msg","payload":{"type":"token_count",' +
+    '"info":{"last_token_usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":5}},' +
+    '"rate_limits":{"limit_id":"codex","primary":{"used_percent":2.0,"window_minutes":43200,"resets_at":' + $freeReset + '},' +
+    '"secondary":null,"plan_type":"free"}}}'
+$freeLog = Join-Path $freeDay 'rollout-free.jsonl'
+Set-Content -LiteralPath $freeLog -Value $freeLine -Encoding UTF8
+(Get-Item -LiteralPath $freeLog).LastWriteTime = $now
+$cf = Get-CodexUsage -CodexDir (Join-Path $root '.codex-free') -Now $now
+Check 'codex free pct'         $cf.FiveHourPct 2
+Check 'codex free main label'  $cf.MainLabel   '30d'
+Check 'codex free no long'     $cf.LongLabel   $null
+Check 'codex free no 7d pct'   $cf.SevenDayPct $null
+Check 'codex free WindowStart' $cf.WindowStart.ToUniversalTime() $now.AddDays(-10).ToUniversalTime()
+Check 'codex free counts turn' $cf.WindowRequests 1
+Check 'codex plus labels'      ('{0}/{1}' -f $cx.MainLabel, $cx.LongLabel) '5h/7d'
+Check 'window label 30d'       (Format-WindowLabel 43200) '30d'
 
 Remove-Item -LiteralPath $root -Recurse -Force
 

@@ -23,6 +23,12 @@
                              VerticalAlignment="Center" Margin="0,0,7,0"/>
                     <TextBlock x:Name="TxtMain" Text="--" Foreground="#FFFFFF"
                                FontFamily="Segoe UI" FontSize="17" FontWeight="SemiBold"/>
+                    <Border x:Name="TxtStale" Visibility="Collapsed" CornerRadius="4"
+                            Background="#33FBBF24" Padding="5,0,5,1" Margin="7,0,0,0"
+                            VerticalAlignment="Center" HorizontalAlignment="Left"
+                            ToolTip="서버 사용량을 받아오지 못해 마지막 값입니다">
+                        <TextBlock Text="오래됨" Foreground="#FBBF24" FontFamily="Segoe UI" FontSize="10" FontWeight="SemiBold"/>
+                    </Border>
                 </StackPanel>
                 <TextBlock x:Name="TxtReset" Text="" Foreground="#C8C8C8"
                            FontFamily="Segoe UI" FontSize="12"

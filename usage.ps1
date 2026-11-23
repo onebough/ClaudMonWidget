@@ -102,7 +102,7 @@ function Sync-ClaudeUsage {
         # Claude Code's job. Skip the call and let it refresh on its next run.
         $exp = $oauth.Value.PSObject.Properties['expiresAt']
         if ($exp -and [double]$exp.Value -lt ([datetime]::UtcNow - [datetime]'1970-01-01').TotalMilliseconds) {
-            return 'token expired'
+            return 'token expired - run claude'
         }
 
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -147,6 +147,8 @@ function Get-ClaudeUsage {
         FiveHourResets  = $null   # [datetime] local
         SevenDayPct     = $null
         SevenDayResets  = $null
+        MainLabel       = '5h'    # length of the FiveHour* window, for display
+        LongLabel       = '7d'    # length of the SevenDay* window; $null if none
         Source          = 'none'  # live | claude-code | none
         FetchedAgeMin   = $null   # how old the numbers above are
         WindowStart     = $null   # [datetime] local
@@ -157,30 +159,38 @@ function Get-ClaudeUsage {
         Error           = $null
     }
 
-    # --- utilization: our live cache first, Claude Code's second -------------
+    # --- utilization: whichever of our cache and Claude Code's is fresher -----
+    # Our cache used to win whenever it parsed, so once syncing stopped (an
+    # expired token) the widget showed a months-old copy forever while Claude
+    # Code kept refreshing its own.
     $resetsAtUtc = $null
     try {
         $win = @{}
+        $bestAge = [double]::MaxValue
 
         if (Test-Path -LiteralPath $CachePath) {
-            $win = Read-Windows (Get-Content -LiteralPath $CachePath -Raw -Encoding UTF8)
-            if ($win.Count) {
-                $result.Source = 'live'
-                $age = $nowUtc - (Get-Item -LiteralPath $CachePath).LastWriteTimeUtc
-                $result.FetchedAgeMin = [math]::Round($age.TotalMinutes, 1)
+            $w = Read-Windows (Get-Content -LiteralPath $CachePath -Raw -Encoding UTF8)
+            if ($w.Count) {
+                $age = ($nowUtc - (Get-Item -LiteralPath $CachePath).LastWriteTimeUtc).TotalMinutes
+                $win = $w; $bestAge = $age; $result.Source = 'live'
             }
         }
 
-        if ($win.Count -eq 0 -and (Test-Path -LiteralPath $ConfigPath)) {
+        if (Test-Path -LiteralPath $ConfigPath) {
             $raw = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8
-            $win = Read-Windows $raw
-            if ($win.Count) {
-                $result.Source = 'claude-code'
+            $w = Read-Windows $raw
+            if ($w.Count) {
+                $age = [double]::MaxValue - 1   # no timestamp: only beats nothing
                 if ($raw -match '"fetchedAtMs":\s*(\d+)') {
                     $fetchedUtc = [datetime]::new(1970,1,1,0,0,0,[DateTimeKind]::Utc).AddMilliseconds([double]$Matches[1])
-                    $result.FetchedAgeMin = [math]::Round(($nowUtc - $fetchedUtc).TotalMinutes, 1)
+                    $age = ($nowUtc - $fetchedUtc).TotalMinutes
                 }
+                if ($age -lt $bestAge) { $win = $w; $bestAge = $age; $result.Source = 'claude-code' }
             }
+        }
+
+        if ($win.Count -and $bestAge -lt ([double]::MaxValue - 1)) {
+            $result.FetchedAgeMin = [math]::Round($bestAge, 1)
         }
 
         if ($win.ContainsKey('five_hour')) {
@@ -188,7 +198,8 @@ function Get-ClaudeUsage {
             $result.FiveHourResets = $win['five_hour'].Resets
             $resetsAtUtc = $result.FiveHourResets.ToUniversalTime()
         }
-        if ($win.ContainsKey('seven_day')) {
+        # A 7-day figure whose reset has passed belongs to an old week.
+        if ($win.ContainsKey('seven_day') -and $win['seven_day'].Resets.ToUniversalTime() -gt $nowUtc) {
             $result.SevenDayPct    = $win['seven_day'].Pct
             $result.SevenDayResets = $win['seven_day'].Resets
         }
@@ -333,6 +344,8 @@ function Get-CodexUsage {
         FiveHourResets  = $null
         SevenDayPct     = $null
         SevenDayResets  = $null
+        MainLabel       = '5h'     # Codex windows vary by plan: free has one 30d
+        LongLabel       = '7d'
         Source          = 'none'   # codex | none
         FetchedAgeMin   = $null
         WindowStart     = $null
@@ -361,6 +374,7 @@ function Get-CodexUsage {
     # recently written files and, in each, scan up from the end to its first
     # rate_limits line - that is the file's newest.
     $bestTs = [datetime]::MinValue
+    $mainMinutes = $WindowHours * 60
     foreach ($f in ($files | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 5)) {
         $lines = Read-CodexLines $f.FullName
         for ($i = $lines.Count - 1; $i -ge 0; $i--) {
@@ -369,17 +383,37 @@ function Get-CodexUsage {
             if ($line -notmatch '"timestamp":\s*"([^"]+)"') { break }
             $ts = ([datetime]$Matches[1]).ToUniversalTime()
             if ($ts -gt $bestTs) {
-                $prim = [regex]::Match($line, '"primary":\s*\{[^}]*?"used_percent":\s*([\d.]+)[^}]*?"resets_at":\s*(\d+)')
-                if ($prim.Success) {
+                # Which window is which depends on the plan: Plus has a 5h
+                # primary and a 7d secondary, Free has a single 30d primary.
+                # So sort by window_minutes rather than trusting the slot name:
+                # shortest goes in the main (FiveHour*) slot, next in the long.
+                $wins = @()
+                foreach ($slot in @('primary','secondary')) {
+                    $m = [regex]::Match($line, '"' + $slot + '":\s*\{([^}]*)\}')
+                    if (-not $m.Success) { continue }
+                    $blk = $m.Groups[1].Value
+                    if ($blk -notmatch '"used_percent":\s*([\d.]+)') { continue }
+                    $pct = [double]$Matches[1]
+                    if ($blk -notmatch '"resets_at":\s*(\d+)') { continue }
+                    $rst = [datetimeoffset]::FromUnixTimeSeconds([long]$Matches[1]).LocalDateTime
+                    $min = 300
+                    if ($blk -match '"window_minutes":\s*(\d+)') { $min = [int]$Matches[1] }
+                    $wins += [pscustomobject]@{ Pct = $pct; Resets = $rst; Min = $min }
+                }
+                if ($wins.Count) {
+                    $wins = @($wins | Sort-Object Min)
                     $bestTs = $ts
                     $result.Source = 'codex'
-                    $result.FetchedAgeMin = [math]::Round(($nowUtc - $ts).TotalMinutes, 1)
-                    $result.FiveHourPct    = [double]$prim.Groups[1].Value
-                    $result.FiveHourResets = [datetimeoffset]::FromUnixTimeSeconds([long]$prim.Groups[2].Value).LocalDateTime
-                    $sec = [regex]::Match($line, '"secondary":\s*\{[^}]*?"used_percent":\s*([\d.]+)[^}]*?"resets_at":\s*(\d+)')
-                    if ($sec.Success) {
-                        $result.SevenDayPct    = [double]$sec.Groups[1].Value
-                        $result.SevenDayResets = [datetimeoffset]::FromUnixTimeSeconds([long]$sec.Groups[2].Value).LocalDateTime
+                    $result.FetchedAgeMin  = [math]::Round(($nowUtc - $ts).TotalMinutes, 1)
+                    $result.FiveHourPct    = $wins[0].Pct
+                    $result.FiveHourResets = $wins[0].Resets
+                    $result.MainLabel      = Format-WindowLabel $wins[0].Min
+                    $mainMinutes           = $wins[0].Min
+                    $result.SevenDayPct = $null; $result.SevenDayResets = $null; $result.LongLabel = $null
+                    if ($wins.Count -gt 1) {
+                        $result.SevenDayPct    = $wins[1].Pct
+                        $result.SevenDayResets = $wins[1].Resets
+                        $result.LongLabel      = Format-WindowLabel $wins[1].Min
                     }
                 }
             }
@@ -392,8 +426,11 @@ function Get-CodexUsage {
     # and fall back to a rolling window.
     if ($result.FiveHourResets) {
         $rUtc = ([datetime]$result.FiveHourResets).ToUniversalTime()
-        if ($rUtc -gt $nowUtc) { $startUtc = $rUtc.AddHours(-$WindowHours) }
+        if ($rUtc -gt $nowUtc) { $startUtc = $rUtc.AddMinutes(-$mainMinutes) }
         else                   { $result.FiveHourPct = $null }
+    }
+    if ($result.SevenDayResets -and ([datetime]$result.SevenDayResets).ToUniversalTime() -le $nowUtc) {
+        $result.SevenDayPct = $null
     }
     $result.WindowStart = $startUtc.ToLocalTime()
 
@@ -431,6 +468,13 @@ function Get-CodexUsage {
     }
 
     return $result
+}
+
+# 300 -> '5h', 10080 -> '7d', 43200 -> '30d'.
+function Format-WindowLabel {
+    param([int]$Minutes)
+    if ($Minutes -ge 1440) { return ('{0:0}d' -f ($Minutes / 1440)) }
+    return ('{0:0}h' -f ($Minutes / 60))
 }
 
 function Format-Tokens {

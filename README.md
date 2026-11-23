@@ -93,6 +93,7 @@ A trailing `1` shows the 5-hour session only; `2` adds the 7-day window.
 | `border2` | 270 | Rounded pill with both bars |
 | `detail` | 300 | Account name and plan badge, both bars, token and request counts, data source |
 | `border-both` | 270 | `border2` stacked twice: Claude on top, Codex below |
+| `border-both-noweek` | 270 | `border-both` without the 7-day weekly limit rows |
 | `detail-both` | 300 | `detail` stacked twice: Claude on top, Codex below |
 
 The two `-both` skins show Claude and Codex at once and ignore the **Tool**

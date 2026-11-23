@@ -11,7 +11,7 @@
 # which is read as UTF-8 explicitly.
 
 param(
-    [ValidateSet('simple1','simple2','border1','border2','detail','border-both','detail-both')]
+    [ValidateSet('simple1','simple2','border1','border2','detail','border-both','border-both-noweek','detail-both')]
     [string]$Skin,
     [ValidateSet('claude','codex')]
     [string]$Tool
@@ -39,7 +39,7 @@ $ConfigPath = Join-Path $PSScriptRoot 'config.json'
 # The "1" variants show the 5-hour session only; the "2" variants add the
 # 7-day window. The "-both" variants stack Claude and Codex in one window and
 # ignore the Tool setting. Order here is the order of the right-click menu.
-$Skins = @('simple1','simple2','border1','border2','detail','border-both','detail-both')
+$Skins = @('simple1','simple2','border1','border2','detail','border-both','border-both-noweek','detail-both')
 
 $Default = @{
     tool        = 'claude'   # claude | codex - which CLI's usage to show
@@ -110,6 +110,7 @@ $Green = '#4ADE80'
 $Amber = '#FBBF24'
 $Red   = '#F87171'
 $Grey  = '#9AA0A6'
+$WeekBlue = '#7DA9F5'
 
 function Get-StateColor($pct) {
     if ($null -eq $pct)          { return $Grey }
@@ -180,7 +181,7 @@ function Show-Widget([string]$skinName) {
     # skin carries a second copy of the usage elements with a "2" suffix - the
     # Codex block - which $ui2 collects.
     $usageNames = @('Dot','TxtMain','TxtSub','TxtReset','TxtWeek','TxtWeekReset',
-                    'BarTrack','BarFill','WeekTrack','WeekFill','TxtUser','TxtPlan')
+                    'BarTrack','BarFill','WeekTrack','WeekFill','TxtUser','TxtPlan','TxtStale')
     $ui  = @{ Root = $win.FindName('Root') }
     $ui2 = @{}
     foreach ($n in $usageNames) {
@@ -226,15 +227,26 @@ function Show-Widget([string]$skinName) {
         $pct = $u.FiveHourPct
         if ($primary) { $state.WindowExpired = ($null -eq $pct) }
 
+        # Stale = the server numbers stopped arriving (expired token, no
+        # network). Codex is left out: its numbers only move when you use it,
+        # so an old snapshot is still the current one.
+        $stale = ($u.Source -ne 'codex') -and
+                 (($null -eq $u.FetchedAgeMin) -or ($u.FetchedAgeMin -gt [math]::Max(15, 3 * [double]$cfg.syncSeconds / 60)))
+
         $color = Get-StateColor $pct
+        if ($stale) { $color = $Grey }
         Set-Brush $e.Dot $color
         Set-Brush $e.BarFill $color
+        if ($e.TxtStale) { $e.TxtStale.Visibility = $(if ($stale) { 'Visible' } else { 'Collapsed' }) }
 
-        if ($null -ne $pct) {
-            if ($e.TxtMain) { $e.TxtMain.Text = ('{0:0}%' -f $pct) }
-        } else {
-            # An expired window: show our own tally, never dressed as a percent.
-            if ($e.TxtMain) { $e.TxtMain.Text = (Format-Tokens $u.WindowBilled) }
+        if ($e.TxtMain) {
+            if ($null -ne $pct) {
+                $e.TxtMain.Text = ('{0:0}%' -f $pct)
+            } else {
+                # An expired window: show our own tally, never dressed as a percent.
+                $e.TxtMain.Text = (Format-Tokens $u.WindowBilled)
+            }
+            $e.TxtMain.Opacity = $(if ($stale -or $null -eq $pct) { 0.55 } else { 1.0 })
         }
 
         if ($e.BarFill -and $e.BarTrack) {
@@ -246,16 +258,36 @@ function Show-Widget([string]$skinName) {
             }
         }
 
-        if ($e.TxtReset) { $e.TxtReset.Text = Format-Remaining $u.FiveHourResets }
+        # Each figure carries its window length ("5h", "7d", Codex Free's
+        # "30d"), so a number is never read against the wrong window.
+        if ($e.TxtReset) {
+            $e.TxtReset.Text = ('{0} {2} {1}' -f $u.MainLabel, (Format-Remaining $u.FiveHourResets), [char]0xB7)
+        }
 
+        # No second window at all (Codex Free) - hide the row, not "--" it.
+        $vis = $(if ($u.LongLabel) { 'Visible' } else { 'Collapsed' })
+        foreach ($el in @($e.TxtWeek, $e.WeekTrack)) {
+            if ($el -and $el.Parent -is [System.Windows.FrameworkElement]) { $el.Parent.Visibility = $vis }
+        }
+        $long = $u.LongLabel
+        if (-not $long) { $long = '7d' }
         if ($e.TxtWeek) {
-            if ($null -ne $u.SevenDayPct) { $e.TxtWeek.Text = ('{0:0}%' -f $u.SevenDayPct) }
-            else { $e.TxtWeek.Text = '--' }
+            if ($null -ne $u.SevenDayPct) { $e.TxtWeek.Text = ('{0}  {1:0}%' -f $long, $u.SevenDayPct) }
+            else { $e.TxtWeek.Text = ('{0}  --' -f $long) }
         }
         if ($e.TxtWeekReset) { $e.TxtWeekReset.Text = Format-Remaining $u.SevenDayResets }
-        if ($e.WeekFill -and $e.WeekTrack -and $null -ne $u.SevenDayPct) {
+        if ($e.WeekFill -and $e.WeekTrack) {
             $w = $e.WeekTrack.ActualWidth
-            if ($w -gt 0) { $e.WeekFill.Width = $w * [math]::Min(1.0, $u.SevenDayPct / 100.0) }
+            if ($w -gt 0) {
+                $frac = 0
+                if ($null -ne $u.SevenDayPct) { $frac = [math]::Min(1.0, $u.SevenDayPct / 100.0) }
+                $e.WeekFill.Width = $w * $frac
+            }
+            # Calm blue until it matters, then the same warn/danger colours.
+            $wc = $WeekBlue
+            if ($null -ne $u.SevenDayPct -and $u.SevenDayPct -ge $cfg.warnPct) { $wc = Get-StateColor $u.SevenDayPct }
+            if ($stale) { $wc = $Grey }
+            Set-Brush $e.WeekFill $wc
         }
 
         if ($e.TxtSub) {
@@ -279,7 +311,9 @@ function Show-Widget([string]$skinName) {
             if ($x) { & $paint $x $ui2 $false } elseif ($ui2.TxtMain) { $ui2.TxtMain.Text = '!' }
             $cp = $(if ($c -and $null -ne $c.FiveHourPct) { '{0:0}%' -f $c.FiveHourPct } else { '--' })
             $xp = $(if ($x -and $null -ne $x.FiveHourPct) { '{0:0}%' -f $x.FiveHourPct } else { '--' })
-            $win.ToolTip = ('claude {0}   codex {1}' -f $cp, $xp)
+            $tip = ('claude {0}   codex {1}' -f $cp, $xp)
+            if ($state.SyncNote) { $tip += "`nsync: " + $state.SyncNote }
+            $win.ToolTip = $tip
             return
         }
 
@@ -292,11 +326,13 @@ function Show-Widget([string]$skinName) {
 
         & $paint $u $ui $true
 
-        $win.ToolTip = ('window from {0}   billed {1}   cache read {2}   source {3}' -f `
-            $u.WindowStart.ToString('HH:mm'),
+        $tip = ('window from {0}   billed {1}   cache read {2}   source {3}, updated {4} ago' -f `
+            $u.WindowStart.ToString('MM-dd HH:mm'),
             (Format-Tokens $u.WindowBilled),
             (Format-Tokens $u.WindowCacheRead),
-            $u.Source)
+            $u.Source, (Format-Age $u.FetchedAgeMin))
+        if ($state.SyncNote) { $tip += "`nsync: " + $state.SyncNote }
+        $win.ToolTip = $tip
     }.GetNewClosure()
 
     # --- talk to Anthropic ---
