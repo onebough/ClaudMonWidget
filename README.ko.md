@@ -18,7 +18,7 @@ OpenAI Codex CLI). 위젯은 Claude Code/Codex가 직접 쓴 파일만 읽는다
 갱신된다.
 
 ```powershell
-git clone https://github.com/is-an/ClaudMonWidget.git
+git clone https://github.com/onebough/ClaudMonWidget.git
 ```
 
 ZIP으로 받아 아무 폴더에나 풀어도 된다. 위젯이 `config.json`과

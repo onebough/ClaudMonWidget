@@ -20,7 +20,7 @@ de los dos para que aparezcan números, y el token OAuth necesita que Claude
 Code se ejecute de vez en cuando para renovarse.
 
 ```powershell
-git clone https://github.com/is-an/ClaudMonWidget.git
+git clone https://github.com/onebough/ClaudMonWidget.git
 ```
 
 También sirve descomprimir un ZIP donde quieras. El widget escribe

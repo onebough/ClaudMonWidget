@@ -18,7 +18,7 @@ Windows 10/11 に Claude Code が入っていてログイン済みなら、前�
 OAuth トークンも Claude Code をたまに実行しないと更新されません。
 
 ```powershell
-git clone https://github.com/is-an/ClaudMonWidget.git
+git clone https://github.com/onebough/ClaudMonWidget.git
 ```
 
 ZIP をどこかに展開しても構いません。ウィジェットが `config.json` と

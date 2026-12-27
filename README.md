@@ -20,7 +20,7 @@ you actually use one, and its OAuth token needs Claude Code to run once in a
 while to stay refreshed.
 
 ```powershell
-git clone https://github.com/is-an/ClaudMonWidget.git
+git clone https://github.com/onebough/ClaudMonWidget.git
 ```
 
 A ZIP unpacked anywhere works too. The widget writes `config.json` and

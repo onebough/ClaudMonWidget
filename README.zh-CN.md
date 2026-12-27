@@ -17,7 +17,7 @@ OpenAI Codex CLI)。小组件只读取 Claude Code / Codex 自己写的文件—
 才能刷新。
 
 ```powershell
-git clone https://github.com/is-an/ClaudMonWidget.git
+git clone https://github.com/onebough/ClaudMonWidget.git
 ```
 
 下载 ZIP 解压到任意目录也可以。小组件会把 `config.json` 和 `usage-cache.json`
