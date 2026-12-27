@@ -71,8 +71,8 @@ function Check($name, $actual, $expected) {
     else { Write-Host "ok   $name = $actual" }
 }
 
-Check 'FiveHourPct'     $u.FiveHourPct     42
-Check 'SevenDayPct'     $u.SevenDayPct     61
+Check 'MainPct'     $u.MainPct     42
+Check 'LongPct'     $u.LongPct     61
 Check 'Source'          $u.Source          'claude-code'
 Check 'WindowRequests'  $u.WindowRequests  2
 Check 'WindowBilled'    $u.WindowBilled    66      # (10+20+30) + (1+2+3)
@@ -80,31 +80,14 @@ Check 'WindowCacheRead' $u.WindowCacheRead 1500
 Check 'WindowTokens'    $u.WindowTokens    1566
 Check 'FetchedAgeMin'   $u.FetchedAgeMin   30
 Check 'WindowStart'     $u.WindowStart.ToUniversalTime() $now.AddHours(-3).ToUniversalTime()
-Check 'Error'           $u.Error           $null
 
 Check 'Format-Tokens k'  (Format-Tokens 1566)    '1.6k'
 Check 'Format-Tokens M'  (Format-Tokens 2500000) '2.5M'
-Check 'Format-Remaining' (Format-Remaining $resetsAt $now) '2h 00m'
-Check 'Format-Remaining past' (Format-Remaining $now.AddMinutes(-1) $now) '--'
-
-# The hours field must be floored. [int] rounds, which turned 3h34m into
-# "4h 34m" - an hour of budget that does not exist, with correct-looking
-# minutes. Every case below has a fractional hour at or above .5.
-Check 'remaining floors hours'  (Format-Remaining $now.AddMinutes(214).AddSeconds(36) $now) '3h 34m'
-Check 'remaining floors at .5'  (Format-Remaining $now.AddMinutes(90) $now)  '1h 30m'
-Check 'remaining floors 59m'    (Format-Remaining $now.AddSeconds(3590) $now) '59m'
-Check 'remaining just over 1h'  (Format-Remaining $now.AddMinutes(60) $now)  '1h 00m'
-
-# Past a day the units switch: "6d 5h" is holdable, "149h 05m" is not.
-Check 'remaining days'          (Format-Remaining $now.AddDays(6).AddHours(5) $now)  '6d 5h'
-Check 'remaining exactly 1 day' (Format-Remaining $now.AddHours(24) $now)            '1d 0h'
-Check 'remaining just under'    (Format-Remaining $now.AddHours(23).AddMinutes(59) $now) '23h 59m'
-Check 'remaining null'          (Format-Remaining $null $now) '--'
 
 # A reset time already in the past means the cached percentage belongs to an
 # old window, so it must be withheld rather than shown as current.
 $stale = Get-ClaudeUsage -ClaudeDir (Join-Path $root '.claude') -ConfigPath $cfgPath -CachePath $noCache -Now $now.AddHours(5)
-Check 'stale FiveHourPct withheld' $stale.FiveHourPct $null
+Check 'stale MainPct withheld' $stale.MainPct $null
 
 # Account details come out of the oauthAccount block only. "someProject" above
 # also has a displayName, and picking that one up would show the wrong name.
@@ -123,26 +106,26 @@ $livePath = Join-Path $root 'usage-cache.json'
 Set-Content -LiteralPath $livePath -Value $live -Encoding UTF8
 $lu = Get-ClaudeUsage -ClaudeDir (Join-Path $root '.claude') -ConfigPath $cfgPath -CachePath $livePath -Now $now
 Check 'live wins Source'      $lu.Source      'live'
-Check 'live wins FiveHourPct' $lu.FiveHourPct 8
-Check 'live wins SevenDayPct' $lu.SevenDayPct 9
+Check 'live wins MainPct' $lu.MainPct 8
+Check 'live wins LongPct' $lu.LongPct 9
 
 # A live cache left behind when syncing stopped (expired token) must lose to
 # Claude Code's fresher copy, not mask it for months.
 (Get-Item -LiteralPath $livePath).LastWriteTime = $now.AddDays(-60)
 $old = Get-ClaudeUsage -ClaudeDir (Join-Path $root '.claude') -ConfigPath $cfgPath -CachePath $livePath -Now $now
 Check 'stale live loses Source' $old.Source      'claude-code'
-Check 'stale live loses pct'    $old.FiveHourPct 42
+Check 'stale live loses pct'    $old.MainPct 42
 
 # A 7-day figure past its reset belongs to an old week.
 $wk = Get-ClaudeUsage -ClaudeDir (Join-Path $root '.claude') -ConfigPath $cfgPath -CachePath $noCache -Now $now.AddDays(3)
-Check '7d past reset withheld' $wk.SevenDayPct $null
-Check 'claude labels'          ('{0}/{1}' -f $lu.MainLabel, $lu.LongLabel) '5h/7d'
+Check '7d past reset withheld' $wk.LongPct $null
+Check 'claude windows'         ('{0}/{1}' -f $lu.MainMinutes, $lu.LongMinutes) '300/10080'
 
 # An unreadable cache must fall back rather than blank the widget.
 Set-Content -LiteralPath $livePath -Value 'garbage, not json' -Encoding UTF8
 $fb = Get-ClaudeUsage -ClaudeDir (Join-Path $root '.claude') -ConfigPath $cfgPath -CachePath $livePath -Now $now
 Check 'bad cache falls back'  $fb.Source      'claude-code'
-Check 'bad cache keeps pct'   $fb.FiveHourPct 42
+Check 'bad cache keeps pct'   $fb.MainPct 42
 
 # A fresh cache must short-circuit before any network call. If this ever tries
 # to reach the endpoint the test suite stops being offline.
@@ -151,10 +134,44 @@ Check 'sync skips fresh cache' (Sync-ClaudeUsage -CachePath $livePath -MinAgeSec
 (Get-Item -LiteralPath $livePath).LastWriteTime = (Get-Date).AddHours(-2)
 Check 'sync no credentials'    (Sync-ClaudeUsage -CachePath $livePath -MinAgeSeconds 3600 -OAuthFilePath (Join-Path $root 'nope.json')) 'no credentials'
 
-Check 'Format-Age minutes' (Format-Age 30)   '30m'
-Check 'Format-Age hours'   (Format-Age 150)  '3h'
-Check 'Format-Age days'    (Format-Age 2649) '2d'
-Check 'Format-Age null'    (Format-Age $null) 'n/a'
+# A failed call writes no cache, so the failure itself has to hold off the next
+# try. Port 9 on this machine refuses at once; nothing leaves the PC. Removing
+# the credentials proves the second call stopped before even looking at them.
+$realUrl = $script:ClaudeUsageUrl
+$script:ClaudeUsageUrl = 'http://127.0.0.1:9/'
+$credPath = Join-Path $root 'cred.json'
+Set-Content -LiteralPath $credPath -Value '{"claudeAiOauth":{"accessToken":"fake"}}' -Encoding UTF8
+Check 'sync failure reported'  (Sync-ClaudeUsage -CachePath $livePath -MinAgeSeconds 60 -OAuthFilePath $credPath) 'sync failed'
+Remove-Item -LiteralPath $credPath
+Check 'sync failure throttled' (Sync-ClaudeUsage -CachePath $livePath -MinAgeSeconds 60 -OAuthFilePath $credPath) 'sync failed'
+Check 'Sync now not throttled' (Sync-ClaudeUsage -CachePath $livePath -MinAgeSeconds 0  -OAuthFilePath $credPath) 'no credentials'
+$script:ClaudeUsageUrl = $realUrl
+
+# No window running: resets_at is null, and 0% is a real reading, not a gap.
+$idlePath = Join-Path $root 'idle-cache.json'
+Set-Content -LiteralPath $idlePath -Value '{"five_hour":{"utilization":0.0,"resets_at":null},"seven_day":{"utilization":7.0,"resets_at":null}}' -Encoding UTF8
+(Get-Item -LiteralPath $idlePath).LastWriteTime = $now
+$idle = Get-ClaudeUsage -ClaudeDir (Join-Path $root '.claude') -ConfigPath $cfgPath -CachePath $idlePath -Now $now
+Check 'null reset keeps 0%'      ($null -ne $idle.MainPct -and $idle.MainPct -eq 0) $true
+Check 'null reset keeps 7d'      $idle.LongPct 7
+Check 'null reset has no resets' $idle.MainResets $null
+
+# One reply is logged once per content block, same id and usage each time.
+# The log is held open for writing meanwhile, as a running session may do.
+$dupDir = Join-Path $root '.claude-dup\projects\demo'
+New-Item -ItemType Directory -Path $dupDir -Force | Out-Null
+$dupLog = Join-Path $dupDir 'a.jsonl'
+$one = (New-AssistantLine $inside 10 20 30 1000) -replace '"message":\{', '"message":{"id":"msg_A",'
+$two = $one -replace 'msg_A', 'msg_B'
+Set-Content -LiteralPath $dupLog -Value @($one, $one, $one, $two) -Encoding UTF8
+(Get-Item -LiteralPath $dupLog).LastWriteTime = $inside
+$writer = [System.IO.File]::Open($dupLog, 'Open', 'Write', 'ReadWrite')
+try { $dup = Get-ClaudeUsage -ClaudeDir (Join-Path $root '.claude-dup') -ConfigPath $cfgPath -CachePath $noCache -Now $now }
+finally { $writer.Dispose() }
+Check 'repeated id counted once' $dup.WindowRequests 2
+Check 'repeated id billed once'  $dup.WindowBilled   120
+Check 'repeated id cache once'   $dup.WindowCacheRead 2000
+
 
 # --- Codex --------------------------------------------------------------
 # Codex CLI writes an append-only rollout log; the newest rate_limits block
@@ -190,10 +207,10 @@ Set-Content -LiteralPath $cxLog -Value $cxLines -Encoding UTF8
 
 $cx = Get-CodexUsage -CodexDir (Join-Path $root '.codex') -Now $now
 Check 'codex Source'          $cx.Source          'codex'
-Check 'codex FiveHourPct'     $cx.FiveHourPct     36      # newest line wins
-Check 'codex SevenDayPct'     $cx.SevenDayPct     14
+Check 'codex MainPct'     $cx.MainPct     36      # newest line wins
+Check 'codex LongPct'     $cx.LongPct     14
 Check 'codex FetchedAgeMin'   $cx.FetchedAgeMin   30
-Check 'codex FiveHourResets'  $cx.FiveHourResets.ToUniversalTime() $resetsAt.ToUniversalTime()
+Check 'codex MainResets'  $cx.MainResets.ToUniversalTime() $resetsAt.ToUniversalTime()
 Check 'codex WindowStart'     $cx.WindowStart.ToUniversalTime()    $now.AddHours(-3).ToUniversalTime()
 Check 'codex WindowRequests'  $cx.WindowRequests  2       # the pre-window line is excluded
 Check 'codex WindowBilled'    $cx.WindowBilled    195     # (100-40+5+20) + (200-100+0+10)
@@ -202,7 +219,7 @@ Check 'codex WindowTokens'    $cx.WindowTokens    335
 
 # Once the reset time has passed the percentage is from an old window.
 $cxStale = Get-CodexUsage -CodexDir (Join-Path $root '.codex') -Now $now.AddHours(3)
-Check 'codex stale pct withheld' $cxStale.FiveHourPct $null
+Check 'codex stale pct withheld' $cxStale.MainPct $null
 
 $cxa = Get-CodexAccount -CodexDir (Join-Path $root '.codex')
 Check 'codex account name' $cxa.Name 'Codex'
@@ -211,7 +228,6 @@ Check 'codex account plan' $cxa.Plan 'Plus'
 # No ~/.codex at all is not an error worth blanking on - just no numbers.
 $cxNone = Get-CodexUsage -CodexDir (Join-Path $root 'no-codex-here') -Now $now
 Check 'codex missing dir Source' $cxNone.Source 'none'
-Check 'codex missing dir Error'  $cxNone.Error  'no codex sessions'
 
 # Codex Free: a single 30-day primary, no secondary. It must be labelled 30d
 # and its window must start 30 days before the reset, not 5 hours.
@@ -223,17 +239,17 @@ $freeLine = '{"timestamp":"' + $now.AddMinutes(-5).ToUniversalTime().ToString('o
     '"rate_limits":{"limit_id":"codex","primary":{"used_percent":2.0,"window_minutes":43200,"resets_at":' + $freeReset + '},' +
     '"secondary":null,"plan_type":"free"}}}'
 $freeLog = Join-Path $freeDay 'rollout-free.jsonl'
-Set-Content -LiteralPath $freeLog -Value $freeLine -Encoding UTF8
+# No trailing newline: a one-line file used to come back as a bare string.
+[System.IO.File]::WriteAllText($freeLog, $freeLine)
 (Get-Item -LiteralPath $freeLog).LastWriteTime = $now
 $cf = Get-CodexUsage -CodexDir (Join-Path $root '.codex-free') -Now $now
-Check 'codex free pct'         $cf.FiveHourPct 2
-Check 'codex free main label'  $cf.MainLabel   '30d'
-Check 'codex free no long'     $cf.LongLabel   $null
-Check 'codex free no 7d pct'   $cf.SevenDayPct $null
+Check 'codex free pct'         $cf.MainPct 2
+Check 'codex free main window' $cf.MainMinutes 43200
+Check 'codex free no long'     $cf.LongMinutes $null
+Check 'codex free no 7d pct'   $cf.LongPct $null
 Check 'codex free WindowStart' $cf.WindowStart.ToUniversalTime() $now.AddDays(-10).ToUniversalTime()
 Check 'codex free counts turn' $cf.WindowRequests 1
-Check 'codex plus labels'      ('{0}/{1}' -f $cx.MainLabel, $cx.LongLabel) '5h/7d'
-Check 'window label 30d'       (Format-WindowLabel 43200) '30d'
+Check 'codex plus windows'     ('{0}/{1}' -f $cx.MainMinutes, $cx.LongMinutes) '300/10080'
 
 Remove-Item -LiteralPath $root -Recurse -Force
 

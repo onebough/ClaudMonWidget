@@ -5,7 +5,7 @@
 A translucent, always-on-top Windows widget showing your Claude Code — or
 OpenAI Codex CLI — usage.
 
-![detail](docs/detail.png)
+<img src="docs/detail.png" width="312" alt="detail">
 
 Nothing to install: it runs on the PowerShell 5.1 and WPF that ship with
 Windows, and reuses the credentials Claude Code already stored. No `npm
@@ -64,56 +64,57 @@ your other hooks alone and writing a timestamped backup first. Running it twice
 does not duplicate. Both autostart routes store an absolute path, so re-run this
 after moving the folder.
 
-The widget outlives Claude Code — close it with `Exit` in its own menu.
+The widget outlives Claude Code — close it with `종료` (exit) in its own menu.
 
 ## Controls
 
-Drag to move. Hover for a tooltip with the window start and token breakdown.
-Right-click for the menu:
+Drag to move. Hover for a tooltip with both windows, the token breakdown and how
+old the numbers are. Right-click for the menu. The interface is in Korean; every
+word is in `strings.json` and `skins\*.xaml`, so translating it means editing
+those files.
 
-- **Tool** — `claude` or `codex`. Switches the whole widget to that CLI's
-  usage; the choice is saved.
-- **Skin** and **Opacity** — one selection each.
-- **Always on top**, **Auto sync** — toggles.
-- **Sync now** — ask Anthropic immediately. **Refresh now** — re-read local files.
-- **Exit**.
+- **지금 동기화** (sync now) — ask Anthropic immediately. The age of the current
+  numbers is shown beside it.
+- **Claude** / **Codex** — which CLI's usage to show. Tick both and they are
+  stacked, Claude on top. At least one stays ticked.
+- **크기** (size) — small, normal or detail.
+- **배경** (background) — a solid panel (default) or text only, plus opacity.
+- **항상 위에 표시** (always on top), **자동 동기화** (auto sync) — toggles.
+- **종료** (exit).
 
-![menu](docs/menubar.png)
+<img src="docs/menu.png" width="340" alt="menu">
 
-## Skins
+## Sizes
 
-A trailing `1` shows the 5-hour session only; `2` adds the 7-day window.
-`border2` is the default.
+| Name | Shows |
+|---|---|
+| `small` | One line per tool: percentage, bar, status. The 7-day window is in the tooltip, and takes over the status word when it is the one in trouble |
+| `normal` | Default. 5-hour and 7-day bars, time to reset, and when you will run out |
+| `detail` | Adds the account and plan, tokens, requests, and when the numbers were updated |
 
-| Name | Width | Shows |
-|---|---|---|
-| `simple1` | 150 | Bare 5-hour number, no panel |
-| `simple2` | 250 | Bare two columns: 5-hour and 7-day |
-| `border1` | 270 | Rounded pill with the 5-hour bar |
-| `border2` | 270 | Rounded pill with both bars |
-| `detail` | 300 | Account name and plan badge, both bars, token and request counts, data source |
-| `border-both` | 270 | `border2` stacked twice: Claude on top, Codex below |
-| `border-both-noweek` | 270 | `border-both` without the 7-day weekly limit rows |
-| `detail-both` | 300 | `detail` stacked twice: Claude on top, Codex below |
-
-The two `-both` skins show Claude and Codex at once and ignore the **Tool**
-setting; the others follow it.
-
-![simple1](docs/simple1.png) ![simple2](docs/simple2.png)
-
-![border1](docs/board1.png)
-
-![border2](docs/board2.png)
+<img src="docs/small.png" width="312" alt="small"> <img src="docs/normal.png" width="312" alt="normal">
 
 `detail` is the one at the top of this page.
 
-Every row reads the same way: percentage on the left, time remaining on the
-right, in units that match the scale (`3h 04m`, `6d 5h`). Height follows the
-content, so nothing clips under font scaling. Colours: green below 70%, amber at
-70%, red at 90%, grey when there is no value.
+**Reading the bar.** The filled part is what you have used; the white tick is how
+much of the window has gone by. A bar past the tick means that at the average
+speed so far you run out before the reset, and the line below says when. Nothing
+is predicted in the first tenth of a window, where one request would skew it.
 
-Adding a skin is one `skins\<name>.xaml` file — see PLAN.md for the element
-contract.
+| Status | Meaning |
+|---|---|
+| 여유 (fine) | Below 70% and lasting until the reset |
+| 주의 (warning) | 70% or more, or on course to run out before the reset |
+| 위험 (danger) / 소진 (used up) | 90% or more / 100% |
+| 대기 (idle) | No window is running; your first request starts one |
+| 2시간 전 값 (value from 2 hours ago) | Fresh numbers stopped arriving; the line below says what to do |
+| 확인 중 (checking) / 값 없음 (no value) | The window has just reset / there is nothing to show yet |
+
+The older skins open the nearest size: `simple1` and `simple2` open `small`,
+`border1` and `border2` open `normal`.
+
+Adding a skin of your own is one `skins\<name>.xaml` file, started with
+`-Skin <name>` — see PLAN.md for the element contract.
 
 ## Where the numbers come from
 
@@ -133,25 +134,25 @@ found 44 hours stale reading 70% while a live call returned 28%. Fallback only.
 
 **3. `%USERPROFILE%\.claude\projects\**\*.jsonl`.**
 Per-request token counts, re-read every 5 seconds with no network. Our own
-tally, not the server's. The `tok` figure is billed tokens; cache reads run 20×
+tally, not the server's. The token figure in `detail` is billed tokens; cache reads run 20×
 higher and appear only in the tooltip.
 
 The account name and plan badge come from the `oauthAccount` block of
 `~/.claude.json`, read once with no network call.
 
-**Codex.** With **Tool → codex** the widget reads OpenAI Codex CLI's session
+**Codex.** With **Codex** ticked the widget reads OpenAI Codex CLI's session
 logs instead — `~/.codex/sessions/**/rollout-*.jsonl` (or `$CODEX_HOME`). Codex
 writes a `rate_limits` block on every turn with the same shape of numbers:
-`primary` is the 5-hour window, `secondary` the 7-day one, each with a
-percentage and a reset time. The freshest one is the last such line in the most
+usually `primary` is the 5-hour window and `secondary` the 7-day one, each with
+a percentage and a reset time. Windows are matched by their `window_minutes`,
+not their slot: the Free plan has a single 30-day window, shown as `30일` (30 days). The freshest one is the last such line in the most
 recently written session file, so there is no network call and nothing to
 sync — the numbers are current whenever Codex is running. The token and request
 counts are our own tally from the same logs. Plan badge comes from `plan_type`
 in that block; there is no account name, so it just reads `Codex`.
 
-The bottom line of `detail` names the source and its age — `live now`,
-`claude-code 2d`, or a failure such as `token expired` or `http 429`. A
-percentage whose `resets_at` has passed belongs to an expired window and is
+The widget says how old its numbers are, and when a sync fails the tooltip gives
+the reason as a sentence. A percentage whose `resets_at` has passed belongs to an expired window and is
 **not shown**: never presenting a stale number as a current one is the rule this
 widget is built around. The poll notices that rollover and fetches the new
 window at once, so the gap lasts seconds.
@@ -165,15 +166,17 @@ the end of a session, so a session in progress has none.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `tool` | `claude` | Which CLI's usage to show: `claude` or `codex` |
-| `skin` | `border2` | Starting skin; an unknown name falls back to the default |
+| `claude` / `codex` | `true` / `false` | Which CLIs' usage to show; both stacks them |
+| `background` | `solid` | `solid` (opaque panel) or `clear` (text only) |
+| `skin` | `normal` | `small`, `normal`, `detail` or your own skin; an unknown name falls back to the default |
 | `opacity` | `0.92` | Window opacity |
 | `left` / `top` | `-1` | Position; `-1` places it bottom-right |
+| `topmost` | `true` | Always on top |
 | `pollSeconds` | `5` | How often local files are re-read |
 | `syncSeconds` | `300` | How often Anthropic is asked |
-| `autoSync` | `true` | Off means `Sync now` only |
+| `autoSync` | `true` | Off means `지금 동기화` only |
 | `windowHours` | `5` | Session window length |
-| `warnPct` / `dangerPct` | `70` / `90` | Amber and red thresholds |
+| `warnPct` / `dangerPct` | `70` / `90` | Warning and danger thresholds |
 
 `usage-cache.json` is the last sync response; deleting it is safe.
 
@@ -182,8 +185,8 @@ the end of a session, so a session in progress has none.
 | Symptom | Fix |
 |---|---|
 | Nowhere on screen | `left` / `top` may name a monitor you no longer have. Delete `config.json` |
-| Frozen, or a token count instead of a `%` | `Exit` and restart, or press `Sync now` and read the reason on the bottom line |
-| `token expired` on that line | Run Claude Code once to refresh the token |
+| `--` instead of a percentage, or an old value | Press `지금 동기화`, then hover to read the reason |
+| It asks you to run Claude Code | Its sign-in token has expired; running Claude Code once refreshes it |
 | Time remaining differs from the Claude app | Both read the same `resets_at`; check for a newer version. Seconds are dropped, so a minute of drift is normal |
 | Script execution blocked | Everything here applies `-ExecutionPolicy Bypass` per launch; if it persists, suspect an organisation policy |
 

@@ -17,23 +17,25 @@
 Set-StrictMode -Version 2.0
 
 $script:ClaudeUsageUrl = 'https://api.anthropic.com/api/oauth/usage'
+$script:LastSyncTry    = $null   # [datetime] of the last network call that failed
+$script:LastSyncStatus = 'ok'
 
 # Both ~/.claude.json and the live response carry the same window objects, so
 # one regex reader serves both. Regex rather than ConvertFrom-Json because
 # ~/.claude.json also holds a project map keyed by absolute path, and
 # PowerShell 5.1's JSON parser is case-insensitive about keys: "c:\..." and
 # "C:\..." collide as duplicates and the whole parse throws.
-function Read-Windows {
+function Read-UsageWindows {
     param([string]$Text)
     $out = @{}
     foreach ($name in @('five_hour','seven_day')) {
         # These window objects have no nested braces, so [^}]* is enough.
-        $pat = '"' + $name + '":\s*\{[^}]*?"utilization":\s*([\d.]+)[^}]*?"resets_at":\s*"([^"]+)"'
+        # resets_at is null when no window is running; the percentage still holds.
+        $pat = '"' + $name + '":\s*\{[^}]*?"utilization":\s*([\d.]+)[^}]*?"resets_at":\s*(?:"([^"]+)"|null)'
         if ($Text -match $pat) {
-            $out[$name] = @{
-                Pct    = [double]$Matches[1]
-                Resets = ([datetime]$Matches[2]).ToLocalTime()
-            }
+            $resets = $null
+            if ($Matches.ContainsKey(2)) { $resets = ([datetime]$Matches[2]).ToLocalTime() }
+            $out[$name] = @{ Pct = [double]$Matches[1]; Resets = $resets }
         }
     }
     return $out
@@ -89,6 +91,10 @@ function Sync-ClaudeUsage {
             $age = (Get-Date) - (Get-Item -LiteralPath $CachePath).LastWriteTime
             if ($age.TotalSeconds -lt $MinAgeSeconds) { return 'ok' }
         }
+        # A failed call writes no cache, so its age alone would let every poll
+        # retry - and hammer an endpoint that is already answering 429.
+        if ($MinAgeSeconds -gt 0 -and $script:LastSyncTry -and
+            ((Get-Date) - $script:LastSyncTry).TotalSeconds -lt $MinAgeSeconds) { return $script:LastSyncStatus }
 
         if (-not (Test-Path -LiteralPath $OAuthFilePath)) { return 'no credentials' }
 
@@ -106,6 +112,8 @@ function Sync-ClaudeUsage {
         }
 
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $script:LastSyncTry    = Get-Date
+        $script:LastSyncStatus = 'sync failed'
 
         $body = Invoke-WebRequest -Uri $script:ClaudeUsageUrl -Method Get -TimeoutSec $TimeoutSec `
                     -UseBasicParsing -Headers @{
@@ -116,16 +124,21 @@ function Sync-ClaudeUsage {
 
         # Only overwrite the cache with something we can actually read, so a
         # changed response shape leaves the last good copy in place.
-        if ((Read-Windows $body).Count -eq 0) { return 'unrecognized response' }
+        if ((Read-UsageWindows $body).Count -eq 0) {
+            $script:LastSyncStatus = 'unrecognized response'
+            return $script:LastSyncStatus
+        }
 
         [System.IO.File]::WriteAllText($CachePath, $body, (New-Object System.Text.UTF8Encoding $false))
+        $script:LastSyncTry = $null   # from here the cache's own age is the throttle
         return 'ok'
     } catch {
         # The framework's message is a localized sentence that overruns the
         # widget's one line. The status code is the part worth showing.
         $resp = $_.Exception.PSObject.Properties['Response']
         if ($resp -and $resp.Value) {
-            return ('http {0}' -f [int]$resp.Value.StatusCode)
+            $script:LastSyncStatus = 'http {0}' -f [int]$resp.Value.StatusCode
+            return $script:LastSyncStatus
         }
         return 'sync failed'
     }
@@ -143,12 +156,12 @@ function Get-ClaudeUsage {
     $nowUtc = $Now.ToUniversalTime()
 
     $result = [pscustomobject]@{
-        FiveHourPct     = $null   # 0-100; $null when we have nothing current
-        FiveHourResets  = $null   # [datetime] local
-        SevenDayPct     = $null
-        SevenDayResets  = $null
-        MainLabel       = '5h'    # length of the FiveHour* window, for display
-        LongLabel       = '7d'    # length of the SevenDay* window; $null if none
+        MainPct     = $null   # 0-100; $null when we have nothing current
+        MainResets  = $null   # [datetime] local
+        LongPct     = $null
+        LongResets  = $null
+        MainMinutes     = $WindowHours * 60   # length of the Main* window
+        LongMinutes     = 10080   # length of the Long* window; $null if none
         Source          = 'none'  # live | claude-code | none
         FetchedAgeMin   = $null   # how old the numbers above are
         WindowStart     = $null   # [datetime] local
@@ -156,7 +169,6 @@ function Get-ClaudeUsage {
         WindowBilled    = 0       # input + output + cache writes
         WindowCacheRead = 0       # dwarfs the rest, so it is kept separate
         WindowRequests  = 0
-        Error           = $null
     }
 
     # --- utilization: whichever of our cache and Claude Code's is fresher -----
@@ -169,7 +181,7 @@ function Get-ClaudeUsage {
         $bestAge = [double]::MaxValue
 
         if (Test-Path -LiteralPath $CachePath) {
-            $w = Read-Windows (Get-Content -LiteralPath $CachePath -Raw -Encoding UTF8)
+            $w = Read-UsageWindows (Get-Content -LiteralPath $CachePath -Raw -Encoding UTF8)
             if ($w.Count) {
                 $age = ($nowUtc - (Get-Item -LiteralPath $CachePath).LastWriteTimeUtc).TotalMinutes
                 $win = $w; $bestAge = $age; $result.Source = 'live'
@@ -178,7 +190,7 @@ function Get-ClaudeUsage {
 
         if (Test-Path -LiteralPath $ConfigPath) {
             $raw = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8
-            $w = Read-Windows $raw
+            $w = Read-UsageWindows $raw
             if ($w.Count) {
                 $age = [double]::MaxValue - 1   # no timestamp: only beats nothing
                 if ($raw -match '"fetchedAtMs":\s*(\d+)') {
@@ -194,33 +206,38 @@ function Get-ClaudeUsage {
         }
 
         if ($win.ContainsKey('five_hour')) {
-            $result.FiveHourPct    = $win['five_hour'].Pct
-            $result.FiveHourResets = $win['five_hour'].Resets
-            $resetsAtUtc = $result.FiveHourResets.ToUniversalTime()
+            $result.MainPct    = $win['five_hour'].Pct
+            $result.MainResets = $win['five_hour'].Resets
+            if ($result.MainResets) { $resetsAtUtc = $result.MainResets.ToUniversalTime() }
         }
         # A 7-day figure whose reset has passed belongs to an old week.
-        if ($win.ContainsKey('seven_day') -and $win['seven_day'].Resets.ToUniversalTime() -gt $nowUtc) {
-            $result.SevenDayPct    = $win['seven_day'].Pct
-            $result.SevenDayResets = $win['seven_day'].Resets
+        if ($win.ContainsKey('seven_day') -and
+            (-not $win['seven_day'].Resets -or $win['seven_day'].Resets.ToUniversalTime() -gt $nowUtc)) {
+            $result.LongPct    = $win['seven_day'].Pct
+            $result.LongResets = $win['seven_day'].Resets
         }
     } catch {
-        $result.Error = "utilization: $($_.Exception.Message)"
+        # Unreadable numbers show as missing; the tally below still works.
     }
 
     # Window start: trust the reset time while it is still in the future. Once
     # it has passed, the numbers are from an old window, so fall back to a
-    # rolling window ending now and withhold the percentage.
+    # rolling window ending now and withhold the percentage. No reset time at
+    # all means no window is running, and the percentage stands.
     if ($resetsAtUtc -and $resetsAtUtc -gt $nowUtc) {
         $startUtc = $resetsAtUtc.AddHours(-$WindowHours)
     } else {
         $startUtc = $nowUtc.AddHours(-$WindowHours)
-        $result.FiveHourPct = $null
+        if ($resetsAtUtc) { $result.MainPct = $null }
     }
     $result.WindowStart = $startUtc.ToLocalTime()
 
     # --- our own tally from the session logs --------------------------------
     # Regex instead of ConvertFrom-Json per line: these files run to hundreds of
     # KB and we re-read them every few seconds.
+    # A reply is logged once per content block, each line repeating the same
+    # message id and usage, so count each id once; the last line is the final one.
+    $seen = @{}
     $projects = Join-Path $ClaudeDir 'projects'
     if (Test-Path -LiteralPath $projects) {
         $startLocal = $startUtc.ToLocalTime()
@@ -228,14 +245,7 @@ function Get-ClaudeUsage {
                  Where-Object { $_.LastWriteTime -ge $startLocal }
 
         foreach ($f in $files) {
-            try {
-                # ReadAllLines keeps the handle shared; Claude Code is writing to these.
-                $lines = [System.IO.File]::ReadAllLines($f.FullName)
-            } catch {
-                continue   # locked or mid-write; the next poll picks it up
-            }
-
-            foreach ($line in $lines) {
+            foreach ($line in (Read-SharedLines $f.FullName)) {
                 if ($line -notmatch '"type":"assistant"') { continue }
                 if ($line -notmatch '"usage":') { continue }
                 if ($line -notmatch '"timestamp":"([^"]+)"') { continue }
@@ -254,12 +264,17 @@ function Get-ClaudeUsage {
                 $cacheRead = 0
                 if ($line -match '"cache_read_input_tokens":(\d+)') { $cacheRead = [int]$Matches[1] }
 
-                $result.WindowBilled += $billed
-                $result.WindowCacheRead += $cacheRead
-                $result.WindowTokens += ($billed + $cacheRead)
-                $result.WindowRequests++
+                $id = "line $($seen.Count)"
+                if ($line -match '"id":"(msg_[^"]+)"') { $id = $Matches[1] }
+                $seen[$id] = @($billed, $cacheRead)
             }
         }
+    }
+    foreach ($t in $seen.Values) {
+        $result.WindowBilled    += $t[0]
+        $result.WindowCacheRead += $t[1]
+        $result.WindowTokens    += ($t[0] + $t[1])
+        $result.WindowRequests++
     }
 
     return $result
@@ -281,19 +296,18 @@ function Get-CodexHome {
     return (Join-Path $env:USERPROFILE '.codex')
 }
 
-# Codex holds its active rollout log open in a way that blocks a plain
-# File.ReadAllLines ("being used by another process") - unlike Claude's
-# session files. Opening with FileShare.ReadWrite reads it anyway. Returns
-# an empty array on any failure, so a locked or half-written file is just
-# skipped until the next poll.
-function Read-CodexLines {
+# Reads a log another process may have open for writing - Codex's or Claude's.
+# File.ReadAllLines refuses such a file ("being used by another process"), and
+# while it reads it blocks the writer; FileShare.ReadWrite does neither. Returns
+# an empty array on any failure, so a locked file is skipped until the next poll.
+function Read-SharedLines {
     param([string]$Path)
     try {
         $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open,
                   [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
         try {
             $sr = New-Object System.IO.StreamReader($fs)
-            try { return ($sr.ReadToEnd() -split "`r?`n") } finally { $sr.Dispose() }
+            try { return $sr.ReadToEnd().Split("`n") } finally { $sr.Dispose() }
         } finally { $fs.Dispose() }
     } catch { return @() }
 }
@@ -311,7 +325,7 @@ function Get-CodexAccount {
                   Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 5
         $p = $null
         foreach ($f in $recent) {
-            $m = [regex]::Matches(((Read-CodexLines $f.FullName) -join "`n"), '"plan_type":\s*"([^"]+)"')
+            $m = [regex]::Matches(((Read-SharedLines $f.FullName) -join "`n"), '"plan_type":\s*"([^"]+)"')
             if ($m.Count) { $p = $m[$m.Count - 1].Groups[1].Value; break }
         }
         if ($p) {
@@ -340,12 +354,12 @@ function Get-CodexUsage {
     $nowUtc = $Now.ToUniversalTime()
 
     $result = [pscustomobject]@{
-        FiveHourPct     = $null
-        FiveHourResets  = $null
-        SevenDayPct     = $null
-        SevenDayResets  = $null
-        MainLabel       = '5h'     # Codex windows vary by plan: free has one 30d
-        LongLabel       = '7d'
+        MainPct     = $null
+        MainResets  = $null
+        LongPct     = $null
+        LongResets  = $null
+        MainMinutes     = $WindowHours * 60   # vary by plan: free has one of 30 days
+        LongMinutes     = 10080
         Source          = 'none'   # codex | none
         FetchedAgeMin   = $null
         WindowStart     = $null
@@ -353,7 +367,6 @@ function Get-CodexUsage {
         WindowBilled    = 0
         WindowCacheRead = 0
         WindowRequests  = 0
-        Error           = $null
     }
 
     # Default to a rolling window ending now; a live snapshot below replaces it
@@ -362,7 +375,6 @@ function Get-CodexUsage {
 
     $sessions = Join-Path $CodexDir 'sessions'
     if (-not (Test-Path -LiteralPath $sessions)) {
-        $result.Error = 'no codex sessions'
         $result.WindowStart = $startUtc.ToLocalTime()
         return $result
     }
@@ -374,9 +386,8 @@ function Get-CodexUsage {
     # recently written files and, in each, scan up from the end to its first
     # rate_limits line - that is the file's newest.
     $bestTs = [datetime]::MinValue
-    $mainMinutes = $WindowHours * 60
     foreach ($f in ($files | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 5)) {
-        $lines = Read-CodexLines $f.FullName
+        $lines = @(Read-SharedLines $f.FullName)   # a one-line file comes back as a bare string
         for ($i = $lines.Count - 1; $i -ge 0; $i--) {
             if ($lines[$i] -notmatch '"rate_limits"') { continue }
             $line = $lines[$i]
@@ -386,7 +397,7 @@ function Get-CodexUsage {
                 # Which window is which depends on the plan: Plus has a 5h
                 # primary and a 7d secondary, Free has a single 30d primary.
                 # So sort by window_minutes rather than trusting the slot name:
-                # shortest goes in the main (FiveHour*) slot, next in the long.
+                # shortest goes in the main (Main*) slot, next in the long.
                 $wins = @()
                 foreach ($slot in @('primary','secondary')) {
                     $m = [regex]::Match($line, '"' + $slot + '":\s*\{([^}]*)\}')
@@ -405,15 +416,14 @@ function Get-CodexUsage {
                     $bestTs = $ts
                     $result.Source = 'codex'
                     $result.FetchedAgeMin  = [math]::Round(($nowUtc - $ts).TotalMinutes, 1)
-                    $result.FiveHourPct    = $wins[0].Pct
-                    $result.FiveHourResets = $wins[0].Resets
-                    $result.MainLabel      = Format-WindowLabel $wins[0].Min
-                    $mainMinutes           = $wins[0].Min
-                    $result.SevenDayPct = $null; $result.SevenDayResets = $null; $result.LongLabel = $null
+                    $result.MainPct    = $wins[0].Pct
+                    $result.MainResets = $wins[0].Resets
+                    $result.MainMinutes = $wins[0].Min
+                    $result.LongPct = $null; $result.LongResets = $null; $result.LongMinutes = $null
                     if ($wins.Count -gt 1) {
-                        $result.SevenDayPct    = $wins[1].Pct
-                        $result.SevenDayResets = $wins[1].Resets
-                        $result.LongLabel      = Format-WindowLabel $wins[1].Min
+                        $result.LongPct    = $wins[1].Pct
+                        $result.LongResets = $wins[1].Resets
+                        $result.LongMinutes = $wins[1].Min
                     }
                 }
             }
@@ -424,13 +434,13 @@ function Get-CodexUsage {
     # Same rule as Claude: trust the reset time while it is in the future;
     # once it has passed the percentage is from an old window, so withhold it
     # and fall back to a rolling window.
-    if ($result.FiveHourResets) {
-        $rUtc = ([datetime]$result.FiveHourResets).ToUniversalTime()
-        if ($rUtc -gt $nowUtc) { $startUtc = $rUtc.AddMinutes(-$mainMinutes) }
-        else                   { $result.FiveHourPct = $null }
+    if ($result.MainResets) {
+        $rUtc = ([datetime]$result.MainResets).ToUniversalTime()
+        if ($rUtc -gt $nowUtc) { $startUtc = $rUtc.AddMinutes(-$result.MainMinutes) }
+        else                   { $result.MainPct = $null }
     }
-    if ($result.SevenDayResets -and ([datetime]$result.SevenDayResets).ToUniversalTime() -le $nowUtc) {
-        $result.SevenDayPct = $null
+    if ($result.LongResets -and ([datetime]$result.LongResets).ToUniversalTime() -le $nowUtc) {
+        $result.LongPct = $null
     }
     $result.WindowStart = $startUtc.ToLocalTime()
 
@@ -440,7 +450,7 @@ function Get-CodexUsage {
     # number - this is only the tooltip/detail figure, same caveat as Claude.
     $startLocal = $startUtc.ToLocalTime()
     foreach ($f in ($files | Where-Object { $_.LastWriteTime -ge $startLocal })) {
-        $lines = Read-CodexLines $f.FullName
+        $lines = Read-SharedLines $f.FullName
         foreach ($line in $lines) {
             if ($line -notmatch '"type":"token_count"') { continue }
             if ($line -notmatch '"timestamp":\s*"([^"]+)"') { continue }
@@ -470,47 +480,11 @@ function Get-CodexUsage {
     return $result
 }
 
-# 300 -> '5h', 10080 -> '7d', 43200 -> '30d'.
-function Format-WindowLabel {
-    param([int]$Minutes)
-    if ($Minutes -ge 1440) { return ('{0:0}d' -f ($Minutes / 1440)) }
-    return ('{0:0}h' -f ($Minutes / 60))
-}
-
 function Format-Tokens {
     param([double]$N)
     if ($N -ge 1000000) { return ('{0:0.0}M' -f ($N / 1000000)) }
     if ($N -ge 1000)    { return ('{0:0.0}k' -f ($N / 1000)) }
     return [string][int]$N
-}
-
-# Time left until a reset, at whatever scale reads best. The 5-hour window
-# lands in the hour branch, the 7-day window in the day branch: "6d 5h" is
-# something you can hold in your head, "149h 05m" is not.
-function Format-Remaining {
-    param($ResetsAt, [datetime]$Now = (Get-Date))
-    if (-not $ResetsAt) { return '--' }
-    $span = ([datetime]$ResetsAt) - $Now
-    if ($span.TotalSeconds -le 0) { return '--' }
-    # Floor, not [int]. PowerShell's [int] cast rounds, so 3h34m (TotalHours
-    # 3.58) came out as "4h 34m" - a whole hour more budget than you have,
-    # while the minutes stayed right, which is what made it look plausible.
-    if ($span.TotalDays -ge 1) {
-        return ('{0}d {1}h' -f [int][math]::Floor($span.TotalDays), $span.Hours)
-    }
-    if ($span.TotalHours -ge 1) {
-        return ('{0}h {1:00}m' -f [int][math]::Floor($span.TotalHours), $span.Minutes)
-    }
-    return ('{0}m' -f [int][math]::Floor($span.TotalMinutes))
-}
-
-function Format-Age {
-    param($Minutes)
-    if ($null -eq $Minutes)  { return 'n/a' }
-    if ($Minutes -lt 1)      { return 'now' }
-    if ($Minutes -ge 1440)   { return ('{0:0}d' -f ($Minutes / 1440)) }
-    if ($Minutes -ge 60)     { return ('{0:0}h' -f ($Minutes / 60)) }
-    return ('{0:0}m' -f $Minutes)
 }
 
 if ($MyInvocation.InvocationName -ne '.') {

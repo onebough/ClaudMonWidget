@@ -2,9 +2,9 @@
 
 [English](README.md) · **한국어** · [日本語](README.ja.md) · [简体中文](README.zh-CN.md) · [Español](README.es.md)
 
-Claude Code 토큰 사용량을 보여주는 Windows 반투명 위젯. 항상 화면 위에 뜬다.
+Claude Code 또는 OpenAI Codex CLI 사용량을 보여주는 Windows 반투명 위젯. 항상 화면 위에 뜬다.
 
-![detail](docs/detail.png)
+<img src="docs/detail.png" width="312" alt="detail">
 
 설치할 것이 없다. Windows에 기본으로 들어 있는 PowerShell 5.1 + WPF만 쓰고,
 Claude Code가 이미 저장해 둔 인증 토큰을 그대로 쓴다. `npm install`도 별도
@@ -59,45 +59,53 @@ powershell -NoProfile -ExecutionPolicy Bypass -File install-hook.ps1 -Uninstall
 그대로 두고 실행 전에 타임스탬프 백업을 남기며, 여러 번 실행해도 중복되지 않는다.
 두 방식 모두 절대 경로를 저장하므로 폴더를 옮긴 뒤에는 다시 실행해야 한다.
 
-**Claude Code가 끝나도 위젯은 남는다.** 우클릭 메뉴의 `Exit`로 닫는다.
+**Claude Code가 끝나도 위젯은 남는다.** 우클릭 메뉴의 `종료`로 닫는다.
 
 ## 조작
 
-드래그로 이동. 마우스를 올리면 창 시작 시각과 토큰 내역이 툴팁으로 뜬다.
-우클릭 메뉴:
+드래그로 이동. 마우스를 올리면 두 창의 사용률과 토큰 내역, 값의 나이가 툴팁으로
+뜬다. 우클릭 메뉴:
 
-- **Skin**, **Opacity** — 각각 하나만 선택된다.
-- **Always on top**, **Auto sync** — 토글.
-- **Sync now** — 지금 Anthropic에 물어본다. **Refresh now** — 로컬 파일만 다시 읽는다.
-- **Exit**.
+- **지금 동기화** — 지금 Anthropic에 물어본다. 옆에 현재 값의 나이가 나온다.
+- **Claude** / **Codex** — 어느 CLI의 사용량을 볼지 고른다. 둘 다 체크하면 Claude를
+  위, Codex를 아래에 쌓는다. 적어도 하나는 남는다.
+- **크기** — 작게, 보통, 자세히.
+- **배경** — 불투명 패널(기본값) 또는 글자만. 불투명도도 여기서 고른다.
+- **항상 위에 표시**, **자동 동기화** — 토글.
+- **종료**.
 
-![menu](docs/menubar.png)
+<img src="docs/menu.png" width="340" alt="menu">
 
-## 스킨
+## 크기
 
-뒤에 `1`이 붙은 것은 5시간 세션만, `2`는 7일까지 보여준다. 기본값 `border2`.
+| 이름 | 내용 |
+|---|---|
+| `small` (작게) | 도구마다 한 줄: 사용률, 막대, 상태. 7일 값은 툴팁에 있고, 7일 쪽이 더 급하면 상태 단어가 `7일 주의`처럼 바뀐다 |
+| `normal` (보통) | 기본값. 5시간·7일 막대, 리셋까지 남은 시간, 소진 예상 |
+| `detail` (자세히) | 계정과 구독, 토큰·요청 수, 마지막 갱신을 더한다 |
 
-| 이름 | 폭 | 내용 |
-|---|---|---|
-| `simple1` | 150 | 배경 없이 5시간 숫자만 |
-| `simple2` | 250 | 배경 없이 5시간 + 7일, 2열 |
-| `border1` | 270 | 둥근 알약 + 5시간 막대 |
-| `border2` | 270 | 둥근 알약 + 두 막대 |
-| `detail` | 300 | 사용자명 + 구독 배지, 두 막대, 토큰·요청 수, 데이터 출처 |
-
-![simple1](docs/simple1.png) ![simple2](docs/simple2.png)
-
-![border1](docs/board1.png)
-
-![border2](docs/board2.png)
+<img src="docs/small.png" width="312" alt="small"> <img src="docs/normal.png" width="312" alt="normal">
 
 `detail`은 이 문서 맨 위에 있는 것이다.
 
-모든 행이 같은 규칙이다: 왼쪽에 사용률 %, 오른쪽에 남은 시간. 단위는 크기에 맞춰
-바뀐다(`3h 04m`, `6d 5h`). 높이는 내용에 맞춰 정해지므로 글꼴을 키워도 잘리지
-않는다. 색: 70% 미만 초록, 70% 이상 노랑, 90% 이상 빨강, 값 없으면 회색.
+**막대 읽는 법.** 채워진 부분은 쓴 양, 흰 눈금은 지나간 시간이다. 막대가 눈금을
+넘으면 지금까지의 평균 속도로는 리셋 전에 소진된다는 뜻이고, 언제인지는 아랫줄에
+나온다. 창이 시작되고 10%가 지나기 전에는 요청 한 번에도 값이 튀므로 예측하지 않는다.
 
-스킨 추가는 `skins\<이름>.xaml` 파일 하나면 된다 — 요소 계약은 PLAN.md 참고.
+| 상태 | 뜻 |
+|---|---|
+| 여유 | 70% 미만이고 리셋까지 버틴다 |
+| 주의 | 70% 이상이거나, 리셋 전에 소진될 속도다 |
+| 위험 / 소진 | 90% 이상 / 100% |
+| 대기 | 진행 중인 창이 없다. 첫 요청부터 시작된다 |
+| 2시간 전 값 | 새 값이 끊겼다. 할 일이 아랫줄에 나온다 |
+| 확인 중 / 값 없음 | 창이 막 넘어갔다 / 아직 보여줄 값이 없다 |
+
+예전 스킨은 가까운 크기로 열린다: `simple1`·`simple2`는 `small`, `border1`·`border2`는
+`normal`.
+
+직접 만든 스킨은 `skins\<이름>.xaml` 파일 하나면 되고 `-Skin <이름>`으로 연다 — 요소
+계약은 PLAN.md 참고. 화면 문구는 `strings.json`과 `skins\*.xaml`에 있다.
 
 ## 숫자가 어디서 오나
 
@@ -117,13 +125,21 @@ Claude Code가 `/usage`를 그릴 때 부르는 바로 그 엔드포인트라 %�
 
 **3. `%USERPROFILE%\.claude\projects\**\*.jsonl`.**
 요청별 토큰 수. 네트워크 없이 5초마다 다시 읽는다. 서버 집계가 아니라 자체
-집계다. 화면의 `tok`은 청구 토큰이고, 20배가 넘는 캐시 읽기는 툴팁에만 나온다.
+집계다. `detail`의 토큰 수는 청구 토큰이고, 20배가 넘는 캐시 읽기는 툴팁에만 나온다.
 
 사용자명과 구독 배지는 `~/.claude.json`의 `oauthAccount`에서 네트워크 없이 한 번만
 읽는다.
 
-`detail` 맨 아랫줄이 출처와 나이를 적는다 — `live now`, `claude-code 2d`, 또는
-`token expired` · `http 429` 같은 실패 사유. `resets_at`이 지난 %는 끝난 창의
+**Codex.** **Codex**를 체크하면 OpenAI Codex CLI의 세션 로그
+`~/.codex/sessions/**/rollout-*.jsonl`(또는 `$CODEX_HOME`)을 읽는다. Codex는 턴마다
+사용률과 리셋 시각이 든 `rate_limits` 블록을 남긴다. 보통 `primary`가 5시간,
+`secondary`가 7일이지만, 위젯은 이름이 아니라 `window_minutes`로 구분한다. Free
+플랜은 30일 창 하나뿐이라 `30일`로 표시한다. 네트워크 호출도 동기화도 없고, 숫자는
+Codex를 쓸 때 갱신된다. 토큰·요청 수는 같은 로그의 자체 집계다. 구독 배지는
+`plan_type`에서 오고, 계정 이름이 없어 `Codex`로만 표시한다.
+
+값의 나이는 화면에 나오고, 동기화가 실패하면 이유를 툴팁에 문장으로 적는다.
+`resets_at`이 지난 %는 끝난 창의
 것이므로 **표시하지 않는다**. 오래된 숫자를 현재 값인 척 보여주지 않는 것이 이
 위젯의 원칙이다. 폴링이 창 넘어감을 감지하면 즉시 새 창을 받아오므로 그 공백은
 몇 초다.
@@ -137,14 +153,17 @@ Claude Code가 `/usage`를 그릴 때 부르는 바로 그 엔드포인트라 %�
 
 | 키 | 기본 | 뜻 |
 |---|---|---|
-| `skin` | `border2` | 시작 스킨. 없는 이름이면 기본값으로 되돌린다 |
+| `claude` / `codex` | `true` / `false` | 사용량을 볼 CLI. 둘 다 켜면 쌓아서 표시 |
+| `background` | `solid` | `solid`(불투명 패널) 또는 `clear`(글자만) |
+| `skin` | `normal` | 시작 스킨. 없는 이름이면 기본값으로 되돌린다 |
 | `opacity` | `0.92` | 창 불투명도 |
 | `left` / `top` | `-1` | 위치. `-1`이면 우하단 |
+| `topmost` | `true` | 항상 위에 표시 |
 | `pollSeconds` | `5` | 로컬 파일 다시 읽는 주기 |
 | `syncSeconds` | `300` | Anthropic에 물어보는 주기 |
-| `autoSync` | `true` | 끄면 `Sync now`로만 갱신 |
+| `autoSync` | `true` | 끄면 `지금 동기화`로만 갱신 |
 | `windowHours` | `5` | 세션 창 길이 |
-| `warnPct` / `dangerPct` | `70` / `90` | 노랑 / 빨강 전환 지점 |
+| `warnPct` / `dangerPct` | `70` / `90` | 주의 / 위험 전환 지점 |
 
 `usage-cache.json`은 마지막 동기화 응답이다. 지워도 된다.
 
@@ -153,8 +172,8 @@ Claude Code가 `/usage`를 그릴 때 부르는 바로 그 엔드포인트라 %�
 | 증상 | 조치 |
 |---|---|
 | 화면에 안 보인다 | `left` / `top`이 지금 없는 모니터를 가리킬 수 있다. `config.json` 삭제 |
-| 멈췄거나 `%` 대신 토큰 수 | `Exit` 후 재실행, 또는 `Sync now` 누르고 아랫줄 사유 확인 |
-| 아랫줄이 `token expired` | Claude Code를 한 번 실행하면 토큰이 갱신된다 |
+| `%` 대신 `--`, 또는 오래된 값 | `지금 동기화`를 누르고 마우스를 올려 이유를 확인 |
+| Claude Code를 실행하라고 나온다 | 로그인 토큰이 만료됐다. Claude Code를 한 번 실행하면 갱신된다 |
 | 남은 시간이 Claude 앱과 다르다 | 같은 `resets_at`을 읽는다. 최신 버전인지 확인. 초를 버리므로 1분 차이는 정상 |
 | 스크립트 실행 차단 | 여기 명령은 모두 실행 단위로 `-ExecutionPolicy Bypass`를 쓴다. 그래도 막히면 조직 정책 |
 
